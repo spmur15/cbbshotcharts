@@ -1,10 +1,17 @@
+import os
+# Use the system allocator for Arrow (set before pandas loads it) so memory freed after
+# reading a season goes back to the OS. Keeps the app under Render's 512 MB limit.
+os.environ.setdefault("ARROW_DEFAULT_MEMORY_POOL", "system")
+
 import pandas as pd
 import plotly.graph_objects as go
-from dash import Dash, dcc, html, Input, Output
+from dash import Dash, dcc, html, Input, Output, ctx
+import re
 import dash_bootstrap_components as dbc
 import numpy as np
 from plotly.colors import sample_colorscale
 from datetime import date
+import data_loader as dl
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -647,9 +654,9 @@ NCAA_AVG_BY_BAND = [
 ]
 
 
-def ncaa_expected_fg(dist):
-    """Return the NCAA D1 average FG% for a given distance from hoop (ft)."""
-    for lo, hi, avg in NCAA_AVG_BY_BAND:
+def ncaa_expected_fg(dist, bands=None):
+    """Return the D1 average FG% for a given distance from hoop (ft)."""
+    for lo, hi, avg in (bands or NCAA_AVG_BY_BAND):
         if lo <= dist < hi:
             return avg
     return 0.34
@@ -1060,69 +1067,10 @@ def rotate_shape(shape):
 
     return shape
 
-def load_team_data(team):
-    """
-    Load shot data for selected team.
-    Expected filename format:
-    Shot Location Data/{Team}_shot_data_2026.csv
-    """
-    path = f"Shot Location Data//{team}_shot_data_2026.csv"
-    dff = pd.read_csv(path)
+def load_team_data(team, gender="mbb", season=dl.CURRENT_SEASON):
+    """Shot data for one team-season, in the format the charts expect (see data_loader.py)."""
+    return dl.load_team_data(team, gender, season)
 
-    #lineup_col = [col for col in dff if 'lineup' in col][0]
-    #dff['lineup'] = dff[lineup_col]
-
-    import ast
-    lineup_col = [col for col in dff if 'lineup' in col][0]
-    
-    dff["lineup"] = (
-        dff[lineup_col]
-        .dropna()
-        .apply(lambda x: tuple(ast.literal_eval(x)) if isinstance(x, str) else tuple(x))
-    )
-
-    dff['team_name'] = dff['team_name'].str.replace('&#39;', "'")
-    dff['team_name'] = dff['team_name'].str.replace('&amp;', "&")
-
-    dff['team_name'] = dff['team_name'].str.replace(r'\(NY$', "(NY)", regex=True)
-    dff['team_name'] = dff['team_name'].str.replace(r'\(CA$', "(CA)", regex=True)
-    dff['team_name'] = dff['team_name'].str.replace(r'\(MN$', "(MN)", regex=True)
-    dff['team_name'] = dff['team_name'].str.replace(r'\(NC$', "(NC)", regex=True)
-    dff['team_name'] = dff['team_name'].str.replace(r'\(FL$', "(FL)", regex=True)
-    dff['team_name'] = dff['team_name'].str.replace(r'\(OH$', "(OH)", regex=True)
-
-    dff['shooter'] = dff['shooter'].str.replace('&#39;', "'")
-    dff['shooter'] = dff['shooter'].str.replace('&amp;', "&")
-    dff['shooter'] = dff['shooter'].str.replace(r' jr\.$', " Jr.", regex=True)
-
-    #dff.loc[dff['team_name'].str.contains('r\('), 'team_name'] = dff.loc[dff['team_name'].str.contains('r\('), 'team_name'] + ')'
-    #dff.loc[dff['team_name'].str.contains('r\('), 'team_name'] = dff['team_name'] + ')'
-
-
-    #print(dff.loc[dff['team_name'].str.contains('Mary'), 'team_name'])
-
-    dff["offense_defense"] = np.where(
-        dff["team_name"] == team, "Offense", "Defense"
-    )
-    dff["made"] = np.where(dff["result"] == "made", 1, 0)
-
-    dff['nond1'] = np.where(dff['Quad']=='Non-D1', True, False)
-    dff['Quad'] = np.where(dff['Quad']=='Quad', 'Q4', dff['Quad'])
-
-    if "game_id_x" in dff.columns:
-        dff["game_date"] = pd.to_datetime(
-            dff["game_id_x"].astype(str).str.extract(r'(\d{8})$', expand=False),
-            format="%m%d%Y",
-            errors="coerce"
-        )
-    elif "game_id" in dff.columns:
-        dff["game_date"] = pd.to_datetime(
-            dff["game_id"].astype(str).str.extract(r'(\d{8})$', expand=False),
-            format="%m%d%Y",
-            errors="coerce"
-        )
-
-    return dff
 
 def polar_wedge(r0, r1, a0, a1, n=40):
     """
@@ -1851,7 +1799,7 @@ def calculate_hex_size_and_color(row, base_size, min_shots=3, max_shots=50):
     
     return hex_size, color
 
-def make_hexagon_chart(dff, title):
+def make_hexagon_chart(dff, title, avg_bands=None):
     """
     BBall-Index-style hexbin shot chart.
     - Hex grid covers the half court
@@ -1892,7 +1840,7 @@ def make_hexagon_chart(dff, title):
     hex_df["draw_size"] = HEX_SIZE * (0.3 + 0.70 * hex_df["size_frac"])
 
     # ---- Color: FG% vs NCAA average at that distance ----
-    hex_df["ncaa_avg"] = hex_df["avg_dist"].apply(ncaa_expected_fg)
+    hex_df["ncaa_avg"] = hex_df["avg_dist"].apply(lambda d: ncaa_expected_fg(d, avg_bands))
     hex_df["fg_diff"]  = hex_df["fg_pct"] - hex_df["ncaa_avg"]
     hex_df["color"]    = hex_df["fg_diff"].apply(
         lambda d: hex_color_from_diff(d, max_diff=0.2)
@@ -2565,10 +2513,21 @@ server = app.server  # for Render
 # --------------------------------------------------
 # DROPDOWN OPTIONS
 # --------------------------------------------------
-team_options = [
-    {"label": re.sub('Vanderbilt', 'Vanderbilt*', t), "value": t}
-    for t in sorted(team_p5)
-]
+def make_team_options(teams):
+    return [{"label": re.sub('Vanderbilt', 'Vanderbilt*', t), "value": t} for t in sorted(teams)]
+
+# Filled in by update_selectors once the page loads; this is just the starting list
+team_options = make_team_options(team_p5)
+
+SELECTOR_STYLE = {
+    "backgroundColor": THEME["bg_dropdown"],
+    "color": THEME["text_primary"],
+    "boxShadow": THEME["shadow_md"],
+    "borderRadius": "10px",
+    "fontWeight": "600",
+}
+
+_SEASON_START, _SEASON_END = dl.season_dates(dl.CURRENT_SEASON)
 
 # --------------------------------------------------
 # LAYOUT (MOBILE-FIRST)
@@ -2619,7 +2578,8 @@ app.layout = dbc.Container(
                     ),
 
                     html.Div(
-                        "2025-26",
+                        f"{dl.season_label(dl.CURRENT_SEASON)} · Men's",
+                        id="season-subtitle",
                         className="text-center",
                         style={
                             "fontSize": "12.5px",
@@ -2643,6 +2603,38 @@ app.layout = dbc.Container(
             html.Div(id="title-text", className="my-3", style={"margin": "0"}),
             style={"margin": "0"}
         )),
+
+        dbc.Row(
+            dbc.Col(
+                html.Div(
+                    [
+                        dcc.Dropdown(
+                            id="gender-dd",
+                            options=[{"label": v, "value": k} for k, v in dl.GENDERS.items()],
+                            value="mbb",
+                            clearable=False,
+                            searchable=False,
+                            style={**SELECTOR_STYLE, "flex": "1"},
+                        ),
+                        dcc.Dropdown(
+                            id="season-dd",
+                            options=[{"label": dl.season_label(y), "value": y} for y in dl.SEASONS],
+                            value=dl.CURRENT_SEASON,
+                            clearable=False,
+                            searchable=False,
+                            style={**SELECTOR_STYLE, "flex": "1"},
+                        ),
+                    ],
+                    style={
+                        "display": "flex",
+                        "gap": "10px",
+                        "maxWidth": "360px",
+                        "margin": "0 auto 10px auto",
+                    },
+                ),
+                width=12,
+            )
+        ),
 
         dbc.Row(
             dbc.Col([
@@ -2911,10 +2903,10 @@ app.layout = dbc.Container(
                                             dbc.Col(
                                                     dcc.DatePickerRange(
                                                         id="date-range",
-                                                        start_date=date(2025, 11, 1),
-                                                        end_date=date(2026, 4, 6),
-                                                        min_date_allowed=date(2025, 11, 1),
-                                                        max_date_allowed=date(2026, 4, 6),
+                                                        start_date=_SEASON_START.date(),
+                                                        end_date=_SEASON_END.date(),
+                                                        min_date_allowed=_SEASON_START.date(),
+                                                        max_date_allowed=_SEASON_END.date(),
                                                         display_format="MMM. D",
                                                         #placeholder="Date Range",
                                                         style={
@@ -3217,6 +3209,8 @@ app.layout = dbc.Container(
     Input("zone-size-dd", "value"),
     Input("date-range", "start_date"),
     Input("date-range", "end_date"),
+    Input("gender-dd", "value"),
+    Input("season-dd", "value"),
 )
 
 def update_charts(team, view_mode, players, halves, opps, loc, quad,
@@ -3224,13 +3218,16 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
                   exclude_non_d1, lineup,
                   on_players, off_players,
                   shot_types, zone_size,
-                  date_start, date_end):
+                  date_start, date_end,
+                  gender, season):
 
     off_title = "Offense"
     def_title = "Defense"
 
-    # Load correct team file
-    dff = load_team_data(team)
+    # Load correct team-season
+    dff = load_team_data(team, gender, season)
+    bands = dl.avg_bands(gender, season)
+    season_start, season_end = dl.season_dates(season)
 
     if team == 'Vanderbilt':
         vandy_text = '*Shots for Vanderbilt at home are not fully accurate; the extra hardwood around the court obstructs the shot tracking.'
@@ -3252,11 +3249,17 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
         if date_start or date_end:
             start_str = pd.to_datetime(date_start).strftime("%b. %-d") if date_start else "start"
             end_str = pd.to_datetime(date_end).strftime("%b. %-d") if date_end else "now"
-            if (start_str != 'Nov. 1') or (end_str != 'Apr. 6'):
-                if (start_str == 'Nov. 1'):
+            first_str = season_start.strftime("%b. %-d")
+            last_str = season_end.strftime("%b. %-d")
+            if start_str == "start":
+                start_str = first_str
+            if end_str == "now":
+                end_str = last_str
+            if (start_str != first_str) or (end_str != last_str):
+                if (start_str == first_str):
                     off_title += f" | Games through {end_str}"
                     def_title += f" | Games through {end_str}"
-                elif (end_str == 'Apr. 6'):
+                elif (end_str == last_str):
                     off_title += f" | Games after {start_str}"
                     def_title += f" | Games after {start_str}"
                 else:
@@ -3445,8 +3448,7 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
             vandy_text
         )
 
-    dff = standardize_to_right_basket(dff, x_col="x", y_col="y")
-    dff = to_feet_hoop_centered(dff)
+    # x_plot / y_plot come ready-made from data_loader
 
     off_df = dff[dff[OFF_DEF_COL] == "Offense"]
     def_df = dff[dff[OFF_DEF_COL] == "Defense"]
@@ -3489,7 +3491,7 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
             if view_mode == "shots":
                 fig_off = make_shot_chart(off_df, chart_title(team, "Offense", team_logo))
             elif view_mode == "hexagons":
-                fig_off = make_hexagon_chart(off_df, chart_title(team, "Offense", team_logo))
+                fig_off = make_hexagon_chart(off_df, chart_title(team, "Offense", team_logo), bands)
             elif view_mode == "heatmap":
                 fig_off = make_heatmap_chart(off_df, chart_title(team, "Offense", team_logo))
             else:
@@ -3501,7 +3503,7 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
             if view_mode == "shots":
                 fig_def = make_shot_chart(def_df, chart_title(team, "Defense", team_logo))
             elif view_mode == "hexagons":
-                fig_def = make_hexagon_chart(def_df, chart_title(team, "Defense", team_logo))
+                fig_def = make_hexagon_chart(def_df, chart_title(team, "Defense", team_logo), bands)
             elif view_mode == "heatmap":
                 fig_def = make_heatmap_chart(def_df, chart_title(team, "Defense", team_logo))
             else:
@@ -3515,8 +3517,8 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
         fig_off = make_shot_chart(off_df, chart_title(team, "Offense", team_logo))
         fig_def = make_shot_chart(def_df, chart_title(team, "Defense", team_logo))
     elif view_mode == "hexagons":
-        fig_off = make_hexagon_chart(off_df, chart_title(team, "Offense", team_logo))
-        fig_def = make_hexagon_chart(def_df, chart_title(team, "Defense", team_logo))
+        fig_off = make_hexagon_chart(off_df, chart_title(team, "Offense", team_logo), bands)
+        fig_def = make_hexagon_chart(def_df, chart_title(team, "Defense", team_logo), bands)
     elif view_mode == "heatmap":
         fig_off = make_heatmap_chart(off_df, chart_title(team, "Offense", team_logo))
         fig_def = make_heatmap_chart(def_df, chart_title(team, "Defense", team_logo))
@@ -3637,10 +3639,12 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
     Output("off-court-dd", "options"),
     Input("team-dd", "value"),
     Input("exclude-non-d1", "value"),
+    Input("gender-dd", "value"),
+    Input("season-dd", "value"),
 )
-def update_filter_options(team, exclude_non_d1):
+def update_filter_options(team, exclude_non_d1, gender, season):
 
-    dff = load_team_data(team)
+    dff = load_team_data(team, gender, season)
 
     size = dff.groupby('shooter', as_index=False).size()
     #print(dff.groupby('shooter').size())
@@ -3650,7 +3654,7 @@ def update_filter_options(team, exclude_non_d1):
 
     name_team = dff.loc[dff['team_name']==team, 'shooter'].unique()
 
-    dff = load_team_data(team)
+    dff = load_team_data(team, gender, season)
 
     if exclude_non_d1:
         dff = dff[dff["nond1"] == False]
@@ -3663,10 +3667,8 @@ def update_filter_options(team, exclude_non_d1):
     )
 
 
-    half_opts = [
-        {"label": h, "value": h}
-        for h in sorted(dff[HALF_COL].dropna().unique())
-    ]
+    periods = dff[[HALF_COL, "period_num"]].drop_duplicates().sort_values("period_num")
+    half_opts = [{"label": h, "value": h} for h in periods[HALF_COL]]
 
     opp_opts = [
         {"label": o, "value": o}
@@ -3789,12 +3791,50 @@ def toggle_zone_size_visibility(view_mode):
     Output("shot-type-dd", "value"),
     Output("date-range", "start_date"),
     Output("date-range", "end_date"),
+    Output("date-range", "min_date_allowed"),
+    Output("date-range", "max_date_allowed"),
+    Output("date-range", "initial_visible_month"),
     Input("reset-button", "n_clicks"),
+    Input("gender-dd", "value"),
+    Input("season-dd", "value"),
     prevent_initial_call=True
 )
-def reset_filters(n_clicks):
-    """Reset all filter dropdowns to empty"""
-    return None, None, None, None, None, None, None, None, None, None, None
+def reset_filters(n_clicks, gender, season):
+    """Clear all filters. Changing men's/women's or season also resets the date range."""
+    start, end = dl.season_dates(season)
+    if ctx.triggered_id == "reset-button":
+        dates = (None, None)
+    else:
+        dates = (start.date(), end.date())
+    return (None, None, None, None, None, None, None, None, None,
+            *dates, start.date(), end.date(), start.date())
+
+
+# --------------------------------------------------
+# MEN'S / WOMEN'S AND SEASON
+# --------------------------------------------------
+@app.callback(
+    Output("team-dd", "options"),
+    Output("team-dd", "value"),
+    Output("quad-dd", "options"),
+    Output("half-dd", "placeholder"),
+    Output("season-subtitle", "children"),
+    Input("gender-dd", "value"),
+    Input("season-dd", "value"),
+    Input("team-dd", "value"),
+)
+def update_selectors(gender, season, team):
+    """Team list, quads and labels for the selected men's/women's season."""
+    teams = dl.team_list(gender, season)
+    if team not in teams:
+        team = "Wisconsin" if "Wisconsin" in teams else teams[0]
+    return (
+        make_team_options(teams),
+        team,
+        dl.QUAD_OPTIONS[gender],
+        "Half" if gender == "mbb" else "Quarter",
+        f"{dl.season_label(season)} · {dl.GENDERS[gender]}",
+    )
 
 
 # --------------------------------------------------

@@ -6,6 +6,11 @@ on:
     - cron: "17 13 * * *"   # main run
     - cron: "47 16 * * *"   # backup run in case the first is delayed or dropped
   workflow_dispatch:         # lets you run it by hand from the Actions tab
+    inputs:
+      seasons:
+        description: "Seasons to rebuild, separated by spaces (blank = current season)"
+        required: false
+        default: ""
 
 permissions:
   contents: write            # needed to replace files on the Release
@@ -13,6 +18,7 @@ permissions:
 env:
   SEASON: "2027"             # change each November
   RELEASE_TAG: data
+  RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}   # optional; redeploy step is skipped if unset
 
 jobs:
   build:
@@ -27,16 +33,17 @@ jobs:
       - run: pip install -r requirements-build.txt
 
       # Stops here if any check in build_data.py fails, so the app keeps yesterday's data
-      - run: python scripts/build_data.py --seasons "$SEASON" --refresh
+      - name: Build
+        env:
+          SEASONS: ${{ github.event.inputs.seasons }}
+        run: python scripts/build_data.py --seasons ${SEASONS:-$SEASON} --refresh
 
-      - name: Replace current-season files on the Release
+      - name: Replace files on the Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "$RELEASE_TAG" data/*_"$SEASON".parquet --clobber
+          gh release upload "$RELEASE_TAG" data/*.parquet --clobber
 
       - name: Redeploy the app on Render
-        env:
-          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
         if: env.RENDER_DEPLOY_HOOK != ''
         run: curl -fsS -X POST "$RENDER_DEPLOY_HOOK"

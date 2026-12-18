@@ -25,6 +25,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "raw"
@@ -265,8 +267,16 @@ def build(gender, season, refresh=False):
     check(games, shots)
     OUT.mkdir(exist_ok=True)
     games.to_parquet(OUT / f"games_{gender}_{season}.parquet", index=False, compression="zstd")
-    shots.sort_values(["team", "game_date", "period", "sec_left"], ascending=[True, True, True, False]) \
-         .to_parquet(OUT / f"shots_{gender}_{season}.parquet", index=False, compression="zstd")
+
+    # Sorted by team and split into small row groups, with plain text columns, so the
+    # app can read one team without loading the whole season into memory.
+    shots = shots.sort_values(["team", "game_date", "period", "sec_left"],
+                              ascending=[True, True, True, False]).reset_index(drop=True)
+    for c in shots.select_dtypes("category").columns:
+        shots[c] = shots[c].astype(object).where(shots[c].notna(), None)
+    pq.write_table(pa.Table.from_pandas(shots, preserve_index=False),
+                   OUT / f"shots_{gender}_{season}.parquet",
+                   row_group_size=20_000, compression="zstd")
 
 
 def check(games, shots):
