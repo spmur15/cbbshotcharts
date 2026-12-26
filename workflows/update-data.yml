@@ -18,11 +18,13 @@ permissions:
 env:
   SEASON: "2027"             # change each November
   RELEASE_TAG: data
+  PYTHONUNBUFFERED: "1"      # show progress in the log as it happens
   RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}   # optional; redeploy step is skipped if unset
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 90       # stop a stuck run instead of letting it go for 6 hours
     steps:
       - uses: actions/checkout@v4
 

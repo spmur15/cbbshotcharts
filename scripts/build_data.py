@@ -20,6 +20,8 @@ import argparse
 import glob
 import os
 import re
+import shutil
+import time
 import urllib.request
 from pathlib import Path
 
@@ -64,16 +66,29 @@ LINEUP_COLS = {side: [f"{side}_{i}_clean_name" for i in range(1, 6)] for side in
 
 
 # ---------------------------------------------------------------- downloads
-def fetch(kind, gender, season, refresh=False):
-    """Download one source file into .cache/ and return its path."""
+def fetch(kind, gender, season, refresh=False, tries=4):
+    """Download one source file into .cache/ and return its path.
+    Gives up on a stalled connection after 2 minutes and retries a few times."""
     url = SOURCES[kind].format(b=BASE, g=gender, e=ESPN_NAME[gender], y=season)
     path = CACHE / f"{kind}_{gender}_{season}.parquet"
-    if refresh or not path.exists():
-        CACHE.mkdir(exist_ok=True)
-        tmp = path.with_suffix(".part")
-        urllib.request.urlretrieve(url, tmp)
-        tmp.replace(path)
-    return path
+    if path.exists() and not refresh:
+        return path
+    CACHE.mkdir(exist_ok=True)
+    tmp = path.with_suffix(".part")
+    for attempt in range(1, tries + 1):
+        try:
+            start = time.time()
+            with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
+                shutil.copyfileobj(r, f, length=1 << 20)
+            tmp.replace(path)
+            print(f"  downloaded {path.name} ({path.stat().st_size / 1e6:.0f} MB, "
+                  f"{time.time() - start:.0f}s)", flush=True)
+            return path
+        except Exception as e:
+            print(f"  download failed ({e}), attempt {attempt} of {tries}", flush=True)
+            if attempt == tries:
+                raise
+            time.sleep(15 * attempt)
 
 
 # ---------------------------------------------------------------- NET
@@ -245,7 +260,8 @@ def build_shots(gender, season, shots_raw, pbp_path):
 
 # ---------------------------------------------------------------- main
 def build(gender, season, refresh=False):
-    print(f"{gender} {season}")
+    print(f"{gender} {season}", flush=True)
+    started = time.time()
     shots_raw = pd.read_parquet(fetch("shots", gender, season, refresh))
     shots_raw["contest_id"] = shots_raw["contest_id"].astype(str)
     pbp_path = fetch("pbp", gender, season, refresh)
@@ -277,6 +293,7 @@ def build(gender, season, refresh=False):
     pq.write_table(pa.Table.from_pandas(shots, preserve_index=False),
                    OUT / f"shots_{gender}_{season}.parquet",
                    row_group_size=20_000, compression="zstd")
+    print(f"  done in {time.time() - started:.0f}s", flush=True)
 
 
 def check(games, shots):
