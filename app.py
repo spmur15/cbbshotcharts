@@ -79,7 +79,7 @@ MID_TO_THREE = {v: k for k, v in THREE_TO_MID.items()}
 
 COURT_LINE_COLOR = THEME["court_line"]
 COURT_LINE_WIDTH = 3.5
-HOOP_OPACITY = 0.3   # rim and backboard
+HOOP_OPACITY = 0.3   # rim and backboard in the zone chart
 
 COURT_SHADOW_COLOR = "rgba(0,0,0,0.18)"
 COURT_SHADOW_OFFSET = 0.6
@@ -917,7 +917,7 @@ ZONE_CONFIG = {
 # --------------------------------------------------
 # COURT DRAWING FUNCTION
 # --------------------------------------------------
-def create_half_court_layout():
+def create_half_court_layout(hoop_opacity=1.0):
     """
     Hoop-centered half court in FEET.
 
@@ -936,12 +936,12 @@ def create_half_court_layout():
     ))
 
     # Backboard: 6 ft wide, 4 ft in from the baseline (1.25 ft behind the hoop center).
-    # Backboard and rim are faded so zone numbers on top stay readable.
+    # hoop_opacity < 1 fades them (the zone chart uses this so its numbers stay readable).
     shapes.append(dict(
         type="line",
         x0=1.25, y0=-3.0, x1=1.25, y1=3.0,
         line=dict(color=COURT_LINE_COLOR, width=COURT_LINE_WIDTH),
-        opacity=HOOP_OPACITY,
+        opacity=hoop_opacity,
     ))
 
     # Rim: 18 in diameter, centered on the hoop
@@ -949,7 +949,7 @@ def create_half_court_layout():
         type="circle",
         x0=-0.75, y0=-0.75, x1=0.75, y1=0.75,
         line=dict(color=COURT_LINE_COLOR, width=COURT_LINE_WIDTH),
-        opacity=HOOP_OPACITY,
+        opacity=hoop_opacity,
     ))
 
     # Calculate the arc
@@ -1668,7 +1668,7 @@ def make_shot_chart(dff, title):
 
 def make_zone_chart(dff, title, zone_size="small", pct_ranges=None):
  
-    fig = go.Figure(layout=create_half_court_layout())
+    fig = go.Figure(layout=create_half_court_layout(hoop_opacity=HOOP_OPACITY))
 
     
  
