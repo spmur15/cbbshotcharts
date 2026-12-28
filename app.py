@@ -1867,8 +1867,8 @@ def make_hexagon_chart(dff, title, avg_bands=None):
     fig = go.Figure(layout=create_half_court_layout())
 
     # ---- Hex grid parameters ----
-    HEX_SIZE = 1.5           # max circumradius in feet
-    MIN_SHOTS = 2          # min attempts to render
+    HEX_SIZE = 2.25          # max circumradius in feet (each hex covers ~13 sq ft)
+    MIN_SHOTS = 4            # min attempts to render
 
     hex_centers = make_hex_grid(hex_size=HEX_SIZE)
 
