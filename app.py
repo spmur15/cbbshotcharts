@@ -1868,7 +1868,10 @@ def make_hexagon_chart(dff, title, avg_bands=None):
 
     # ---- Hex grid parameters ----
     HEX_SIZE = 2.25          # max circumradius in feet (each hex covers ~13 sq ft)
-    MIN_SHOTS = 4            # min attempts to render
+    # Min attempts to render a hex, scaled to the sample: full teams need more,
+    # single players or short date ranges need fewer or the chart goes empty.
+    n_shots = len(dff)
+    MIN_SHOTS = 2 if n_shots < 300 else 3 if n_shots < 800 else 4
 
     hex_centers = make_hex_grid(hex_size=HEX_SIZE)
 
