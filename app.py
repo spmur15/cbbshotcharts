@@ -1216,7 +1216,10 @@ def chart_title(team, side, logo):
         f"</span>"
     )
 
-def chart_header(team, side, logo):
+def chart_header(team, side, logo, season=None):
+    """Logo + "Offense"/"Defense"; past seasons get a short year first, e.g. "22-23 Offense"."""
+    if season is not None and season != dl.CURRENT_SEASON:
+        side = f"{str(season - 1)[2:]}-{str(season)[2:]} {side}"
     return html.Div(
         style={
             "display": "flex",
@@ -3461,8 +3464,8 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
             empty_fig,
             empty_fig,
             team_title_with_logo(team, "Shot Charts", team_logo),
-            chart_header(team, "Offense", team_logo),
-            chart_header(team, "Defense", team_logo),
+            chart_header(team, "Offense", team_logo, season),
+            chart_header(team, "Defense", team_logo, season),
             [],   # no offense stats
             [],    # no defense stats
             vandy_text
@@ -3498,8 +3501,8 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
                 empty_fig,
                 empty_fig,
                 team_title_with_logo(team, "Shot Charts", team_logo),
-                chart_header(team, "Offense", team_logo),
-                chart_header(team, "Defense", team_logo),
+                chart_header(team, "Offense", team_logo, season),
+                chart_header(team, "Defense", team_logo, season),
                 [],
                 [],
                 vandy_text
@@ -3643,8 +3646,8 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
         fig_off,
         fig_def,
         team_title_with_logo(team, "Shot Charts", team_logo),
-        chart_header(team, off_title, team_logo),
-        chart_header(team, def_title, team_logo),
+        chart_header(team, off_title, team_logo, season),
+        chart_header(team, def_title, team_logo, season),
         show_stats_out_off,
         show_stats_out_def,
         vandy_text
