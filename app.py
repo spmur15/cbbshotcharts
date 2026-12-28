@@ -2621,6 +2621,15 @@ app.layout = dbc.Container(
                             "marginTop": "0",
                         }
                     ),
+                    html.Div(
+                        id="data-updated",
+                        className="text-center",
+                        style={
+                            "fontSize": "11px",
+                            "color": THEME["text_muted"],
+                            "marginTop": "2px",
+                        }
+                    ),
 
                 ],
             )
@@ -3832,6 +3841,7 @@ def reset_filters(n_clicks, gender, season):
     Output("quad-dd", "options"),
     Output("half-dd", "placeholder"),
     Output("season-subtitle", "children"),
+    Output("data-updated", "children"),
     Input("gender-dd", "value"),
     Input("season-dd", "value"),
     Input("team-dd", "value"),
@@ -3847,7 +3857,22 @@ def update_selectors(gender, season, team):
         dl.QUAD_OPTIONS[gender],
         "Half" if gender == "mbb" else "Quarter",
         f"{dl.season_label(season)} · {dl.GENDERS[gender]}",
+        data_updated_text(gender, season),
     )
+
+
+def data_updated_text(gender, season):
+    """e.g. 'Updated Dec 27, 7:24 AM CT · Games through Dec 26' (current season only)."""
+    if season != dl.CURRENT_SEASON:
+        return None
+    built_at, last_game = dl.data_status(gender, season)
+    parts = []
+    if built_at is not None:
+        local = built_at.tz_convert("America/Chicago")
+        parts.append(f"Updated {local.strftime('%b %-d, %-I:%M %p')} CT")
+    if pd.notna(last_game):
+        parts.append(f"Games through {last_game.strftime('%b %-d')}")
+    return " · ".join(parts)
 
 
 # --------------------------------------------------

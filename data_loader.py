@@ -117,6 +117,21 @@ def team_list(gender, season):
     return _teams(gender, season, _version(_path("shots", gender, season)))
 
 
+@lru_cache(maxsize=16)
+def _status(gender, season, version):
+    path = _path("games", gender, season)
+    meta = pq.read_schema(path).metadata or {}
+    built = meta.get(b"built_at")
+    built_at = pd.Timestamp(built.decode()) if built else None
+    last_game = pd.to_datetime(games(gender, season)["game_date"]).max()
+    return built_at, last_game
+
+
+def data_status(gender, season):
+    """(time the files were built, or None for older files; date of the latest game)."""
+    return _status(gender, season, _version(_path("games", gender, season)))
+
+
 # ---------------------------------------------------------------- league averages
 @lru_cache(maxsize=16)
 def _avg_bands(gender, season, version):

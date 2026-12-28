@@ -282,7 +282,14 @@ def build(gender, season, refresh=False):
 
     check(games, shots)
     OUT.mkdir(exist_ok=True)
-    games.to_parquet(OUT / f"games_{gender}_{season}.parquet", index=False, compression="zstd")
+    # Build time goes in each file's metadata so the app can show when data was updated
+    stamp = {b"built_at": pd.Timestamp.now(tz="UTC").isoformat().encode()}
+
+    def with_stamp(df):
+        t = pa.Table.from_pandas(df, preserve_index=False)
+        return t.replace_schema_metadata({**(t.schema.metadata or {}), **stamp})
+
+    pq.write_table(with_stamp(games), OUT / f"games_{gender}_{season}.parquet", compression="zstd")
 
     # Sorted by team and split into small row groups, with plain text columns, so the
     # app can read one team without loading the whole season into memory.
@@ -290,7 +297,7 @@ def build(gender, season, refresh=False):
                               ascending=[True, True, True, False]).reset_index(drop=True)
     for c in shots.select_dtypes("category").columns:
         shots[c] = shots[c].astype(object).where(shots[c].notna(), None)
-    pq.write_table(pa.Table.from_pandas(shots, preserve_index=False),
+    pq.write_table(with_stamp(shots),
                    OUT / f"shots_{gender}_{season}.parquet",
                    row_group_size=20_000, compression="zstd")
     print(f"  done in {time.time() - started:.0f}s", flush=True)

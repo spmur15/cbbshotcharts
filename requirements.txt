@@ -7,3 +7,4 @@ plotly
 gunicorn
 scipy
 matplotlib
+tzdata
