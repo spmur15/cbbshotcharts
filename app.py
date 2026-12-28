@@ -211,6 +211,19 @@ ZONE_PCT_RANGES = {
     "paint": (0.35, 0.7),   # 50% bad â†’ 70% good
 }
 
+
+def zone_pct_ranges(gender, season):
+    """
+    Color ranges for the zone chart, centered on the league average for this
+    gender and season (average = middle of the color scale). Each range keeps
+    the width of the defaults in ZONE_PCT_RANGES.
+    """
+    avgs = dl.zone_averages(gender, season, R_RIM, R_PAINT_EDGE)
+    return {
+        fam: (avgs[fam] - (hi - lo) / 2, avgs[fam] + (hi - lo) / 2)
+        for fam, (lo, hi) in ZONE_PCT_RANGES.items()
+    }
+
 ANGLE_CORNER = 73     # degrees
 ANGLE_WING = 28
 
@@ -559,9 +572,12 @@ ZONE_FAMILY_LARGE = {
 }
 
 
+RIM_LABEL_XY = (0, 3.0)   # above the rim and backboard drawing
+
+
 def zone_label_xy(zone):
     if zone == "Rim":
-        return (0, -0.15)
+        return RIM_LABEL_XY
 
     if zone == "Paint (Non-Rim)":
         return (0, 6.95)
@@ -603,7 +619,7 @@ def zone_label_xy(zone):
 # ---- Label positions for medium zones ----
 def zone_label_xy_medium(zone):
     positions = {
-        "Rim": (0, -0.15),
+        "Rim": RIM_LABEL_XY,
         "Paint": (0, 8.75),
         #"Paint Left": (7.5, 3.5),
         #"Paint Right": (-7.5, 3.5),
@@ -619,7 +635,7 @@ def zone_label_xy_medium(zone):
 # ---- Label positions for large zones ----
 def zone_label_xy_large(zone):
     positions = {
-        "Rim": (0, -0.15),
+        "Rim": RIM_LABEL_XY,
         "Paint": (0, 9),
         "Midrange": (0, 17.5),
         "Three": (0, 26.5),
@@ -918,6 +934,20 @@ def create_half_court_layout():
 
     ))
 
+    # Backboard: 6 ft wide, 4 ft in from the baseline (1.25 ft behind the hoop center)
+    shapes.append(dict(
+        type="line",
+        x0=1.25, y0=-3.0, x1=1.25, y1=3.0,
+        line=dict(color=COURT_LINE_COLOR, width=COURT_LINE_WIDTH)
+    ))
+
+    # Rim: 18 in diameter, centered on the hoop
+    shapes.append(dict(
+        type="circle",
+        x0=-0.75, y0=-0.75, x1=0.75, y1=0.75,
+        line=dict(color=COURT_LINE_COLOR, width=COURT_LINE_WIDTH)
+    ))
+
     # Calculate the arc
     center_y = 15.0  # midpoint of your x0 and x1
     center_x = 0.0    # midpoint of your y0 and y1
@@ -1201,7 +1231,7 @@ def chart_header(team, side, logo):
     )
 
 
-def stat_card(label, value, subvalue=None):
+def stat_card(label, value, subvalue=None, sublabel=None):
     return html.Div(
         [
             html.Div(
@@ -1211,6 +1241,13 @@ def stat_card(label, value, subvalue=None):
                     "color": THEME["text_secondary"],
                     "textTransform": "uppercase",
                     "letterSpacing": "0.04em",
+                }
+            ),
+            sublabel and html.Div(
+                sublabel,
+                style={
+                    "fontSize": "11px",
+                    "color": THEME["text_muted"],
                 }
             ),
             html.Div(
@@ -1320,6 +1357,13 @@ def shot_breakdown_stats(dff):
             ("3P Ast%", ast_pct(three)),
         ],
         "freq_vals": (rim_f, mid_short_f, mid_long_f, three_f),
+        # distance ranges shown under the FG% labels (same cutoffs as the zones)
+        "ranges": [
+            f"0–{R_RIM:g} ft",
+            f"{R_RIM:g}–{R_PAINT_EDGE:g} ft",
+            f"{R_PAINT_EDGE:g}+ ft",
+            None,
+        ],
 }
 
 
@@ -1618,7 +1662,7 @@ def make_shot_chart(dff, title):
 
     return fig
 
-def make_zone_chart(dff, title, zone_size="small"):
+def make_zone_chart(dff, title, zone_size="small", pct_ranges=None):
  
     fig = go.Figure(layout=create_half_court_layout())
 
@@ -1657,7 +1701,7 @@ def make_zone_chart(dff, title, zone_size="small"):
  
         fig.add_shape(
             **shape,
-            fillcolor=zone_color(r["pct"], r["zone"], zone_family_map),
+            fillcolor=zone_color(r["pct"], r["zone"], zone_family_map, pct_ranges),
             opacity=0.75,
             layer="below",
         )
@@ -2277,20 +2321,23 @@ def zone_color(pct, zone):
 
 
 
-def zone_color(pct, zone, zone_family_map=None):
+def zone_color(pct, zone, zone_family_map=None, pct_ranges=None):
     """
     Color based on zone-specific FG% ranges.
-    Accepts optional zone_family_map for different zone sizes.
+    Accepts optional zone_family_map for different zone sizes, and
+    pct_ranges from zone_pct_ranges() for the selected season.
     """
     if zone_family_map is None:
         zone_family_map = ZONE_FAMILY
+    if pct_ranges is None:
+        pct_ranges = ZONE_PCT_RANGES
  
     family = zone_family_map.get(zone)
  
-    if family not in ZONE_PCT_RANGES:
+    if family not in pct_ranges:
         return sample_colorscale("peach", 0.0)[0]
  
-    lo, hi = ZONE_PCT_RANGES[family]
+    lo, hi = pct_ranges[family]
     t = np.clip((pct - lo) / (hi - lo), 0.0, 1.0)
     return sample_colorscale("peach", t)[0]
 
@@ -3227,6 +3274,7 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
     # Load correct team-season
     dff = load_team_data(team, gender, season)
     bands = dl.avg_bands(gender, season)
+    zone_ranges = zone_pct_ranges(gender, season)
     season_start, season_end = dl.season_dates(season)
 
     if team == 'Vanderbilt':
@@ -3495,7 +3543,7 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
             elif view_mode == "heatmap":
                 fig_off = make_heatmap_chart(off_df, chart_title(team, "Offense", team_logo))
             else:
-                fig_off = make_zone_chart(off_df, chart_title(team, "Offense", team_logo), zone_size)
+                fig_off = make_zone_chart(off_df, chart_title(team, "Offense", team_logo), zone_size, zone_ranges)
         
         if def_df.empty:
             fig_def = empty_shot_figure("No DEFENSE shots match filters")
@@ -3507,7 +3555,7 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
             elif view_mode == "heatmap":
                 fig_def = make_heatmap_chart(def_df, chart_title(team, "Defense", team_logo))
             else:
-                fig_def = make_zone_chart(def_df, chart_title(team, "Defense", team_logo), zone_size)
+                fig_def = make_zone_chart(def_df, chart_title(team, "Defense", team_logo), zone_size, zone_ranges)
 
         # If they picked only team shooters, don't change defense title at all
         # If they picked only opponent shooters, offense title stays unchanged
@@ -3523,8 +3571,8 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
         fig_off = make_heatmap_chart(off_df, chart_title(team, "Offense", team_logo))
         fig_def = make_heatmap_chart(def_df, chart_title(team, "Defense", team_logo))
     else:  # zones
-        fig_off = make_zone_chart(off_df, chart_title(team, "Offense", team_logo), zone_size)
-        fig_def = make_zone_chart(def_df, chart_title(team, "Defense", team_logo), zone_size)
+        fig_off = make_zone_chart(off_df, chart_title(team, "Offense", team_logo), zone_size, zone_ranges)
+        fig_def = make_zone_chart(def_df, chart_title(team, "Defense", team_logo), zone_size, zone_ranges)
 
     fig_off.update_layout(
         xaxis_fixedrange=True,
@@ -3559,10 +3607,11 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
                 stat_card(
                     label=fg_label,
                     value=fg_val,
-                    subvalue=f"{ast_val} Ast'd" if ast_val != "—" else "—"
+                    subvalue=f"{ast_val} Ast'd" if ast_val != "—" else "—",
+                    sublabel=rng,
                 )
-                for (fg_label, fg_val), (_, ast_val)
-                in zip(stats["fg"], stats["ast"])
+                for (fg_label, fg_val), (_, ast_val), rng
+                in zip(stats["fg"], stats["ast"], stats["ranges"])
             ]
         ),
 
@@ -3600,10 +3649,11 @@ def update_charts(team, view_mode, players, halves, opps, loc, quad,
                 stat_card(
                     label=fg_label,
                     value=fg_val,
-                    subvalue=f"{ast_val} Ast'd" if ast_val != "—" else "—"
+                    subvalue=f"{ast_val} Ast'd" if ast_val != "—" else "—",
+                    sublabel=rng,
                 )
-                for (fg_label, fg_val), (_, ast_val)
-                in zip(stats["fg"], stats["ast"])
+                for (fg_label, fg_val), (_, ast_val), rng
+                in zip(stats["fg"], stats["ast"], stats["ranges"])
             ]
         ),
 

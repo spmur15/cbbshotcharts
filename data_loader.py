@@ -134,6 +134,26 @@ def _avg_bands(gender, season, version):
     ]
 
 
+@lru_cache(maxsize=32)
+def _zone_averages(gender, season, rim_ft, paint_ft, version):
+    s = pd.read_parquet(_path("shots", gender, season), columns=["x", "y", "made", "points"])
+    dist = np.hypot(s["x"], s["y"])
+    two = s["points"] == 2
+    masks = {
+        "paint": two & (dist <= rim_ft),
+        "short_mid": two & (dist > rim_ft) & (dist <= paint_ft),
+        "mid": two & (dist > paint_ft),
+        "three": s["points"] == 3,
+    }
+    return {fam: float(s.loc[m, "made"].mean()) for fam, m in masks.items()}
+
+
+def zone_averages(gender, season, rim_ft, paint_ft):
+    """League FG% for the zone chart's shot families (rim, short mid, long mid, three)."""
+    return _zone_averages(gender, season, rim_ft, paint_ft,
+                          _version(_path("shots", gender, season)))
+
+
 def avg_bands(gender, season):
     """League FG% by distance band, for coloring the hexagon chart."""
     return _avg_bands(gender, season, _version(_path("shots", gender, season)))
