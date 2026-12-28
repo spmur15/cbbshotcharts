@@ -79,6 +79,7 @@ MID_TO_THREE = {v: k for k, v in THREE_TO_MID.items()}
 
 COURT_LINE_COLOR = THEME["court_line"]
 COURT_LINE_WIDTH = 3.5
+HOOP_OPACITY = 0.3   # rim and backboard
 
 COURT_SHADOW_COLOR = "rgba(0,0,0,0.18)"
 COURT_SHADOW_OFFSET = 0.6
@@ -572,7 +573,7 @@ ZONE_FAMILY_LARGE = {
 }
 
 
-RIM_LABEL_XY = (0, 3.0)   # above the rim and backboard drawing
+RIM_LABEL_XY = (0, -0.15)
 
 
 def zone_label_xy(zone):
@@ -934,18 +935,21 @@ def create_half_court_layout():
 
     ))
 
-    # Backboard: 6 ft wide, 4 ft in from the baseline (1.25 ft behind the hoop center)
+    # Backboard: 6 ft wide, 4 ft in from the baseline (1.25 ft behind the hoop center).
+    # Backboard and rim are faded so zone numbers on top stay readable.
     shapes.append(dict(
         type="line",
         x0=1.25, y0=-3.0, x1=1.25, y1=3.0,
-        line=dict(color=COURT_LINE_COLOR, width=COURT_LINE_WIDTH)
+        line=dict(color=COURT_LINE_COLOR, width=COURT_LINE_WIDTH),
+        opacity=HOOP_OPACITY,
     ))
 
     # Rim: 18 in diameter, centered on the hoop
     shapes.append(dict(
         type="circle",
         x0=-0.75, y0=-0.75, x1=0.75, y1=0.75,
-        line=dict(color=COURT_LINE_COLOR, width=COURT_LINE_WIDTH)
+        line=dict(color=COURT_LINE_COLOR, width=COURT_LINE_WIDTH),
+        opacity=HOOP_OPACITY,
     ))
 
     # Calculate the arc
@@ -1243,8 +1247,8 @@ def stat_card(label, value, subvalue=None, sublabel=None):
                     "letterSpacing": "0.04em",
                 }
             ),
-            sublabel and html.Div(
-                sublabel,
+            sublabel is not None and html.Div(
+                sublabel or "\u00a0",   # blank line keeps cards the same height
                 style={
                     "fontSize": "11px",
                     "color": THEME["text_muted"],
@@ -1362,7 +1366,7 @@ def shot_breakdown_stats(dff):
             f"0–{R_RIM:g} ft",
             f"{R_RIM:g}–{R_PAINT_EDGE:g} ft",
             f"{R_PAINT_EDGE:g}+ ft",
-            None,
+            "",
         ],
 }
 
@@ -2594,28 +2598,11 @@ app.layout = dbc.Container(
             dbc.Col(
                 [
                     html.H3(
-                        [
-                            "CBB Shot Charts",
-                            html.Span(
-                                "BETA",
-                                style={
-                                    "backgroundColor": "#a32fba",
-                                    "color":THEME['text_primary'],
-                                    "fontSize": "11px",
-                                    "fontWeight": 700,
-                                    "padding": "3px 8px",
-                                    "borderRadius": "999px",
-                                    "marginLeft": "8px",
-                                    "verticalAlign": "middle",
-                                    "letterSpacing": "0.06em",
-                                }
-                            )
-                        ],
+                        "CBB Shot Charts",
                         className="text-center",
                         style={
                             "marginBottom": "1px",
                             "marginTop": "4px",
-                            "marginLeft": "24px",
                             "display": "flex",
                             "justifyContent": "center",
                             "alignItems": "center",
@@ -2832,7 +2819,7 @@ app.layout = dbc.Container(
                                                 id="shot-type-dd",
                                                 options=[{"label": st, "value": st} for st in SHOT_TYPE_OPTIONS],
                                                 multi=True,
-                                                placeholder="Shot Type*",
+                                                placeholder="Shot Type",
                                                 style={
                                                     "fontSize": "14px",
                                                     "backgroundColor": THEME["bg_dropdown"],
@@ -3035,8 +3022,8 @@ app.layout = dbc.Container(
             options=[
                 {"label": "Shots", "value": "shots"},
                 {"label": "Zones", "value": "zones"},
-                {"label": "Hex*", "value": "hexagons"},
-                {"label": "Heat*", "value": "heatmap"},
+                {"label": "Hex", "value": "hexagons"},
+                {"label": "Heat", "value": "heatmap"},
             ],
             value="shots",
             inline=True,
@@ -3046,18 +3033,6 @@ app.layout = dbc.Container(
             labelClassName="btn btn-outline-dark view-mode-btn",
             labelCheckedClassName="btn btn-dark shadow view-mode-btn"
         ),
-
-        # html.Div(
-        #     "*Beta",
-        #     style={
-        #         "fontSize": "11px",
-        #         "fontWeight": 600,
-        #         "color": THEME["text_secondary"],
-        #         "marginTop": "2px",
-        #         "marginBottom": "0px",
-        #         "textAlign": "center"
-        #     }
-        # ),
 
         # ---- Zone size sub-selector ----
         html.Div(
@@ -3070,7 +3045,7 @@ app.layout = dbc.Container(
                         {"label": "Medium", "value": "medium"},
                         {"label": "Large", "value": "large"},
                     ],
-                    value="small",
+                    value="medium",
                     inline=True,
                     className="d-flex justify-content-center mb-1",
                     inputClassName="btn-check",
@@ -3082,18 +3057,6 @@ app.layout = dbc.Container(
             style={"display": "none"},  # hidden until "Zones" is selected
         ),
  
-        html.Div(
-            "*Beta",
-            style={
-                "fontSize": "11px",
-                "fontWeight": 600,
-                "color": THEME["text_secondary"],
-                "marginTop": "2px",
-                "marginBottom": "0px",
-                "textAlign": "center"
-            }
-        ),
-
         html.Hr(style={
             "borderColor": THEME["divider"],
             "opacity": 1,
