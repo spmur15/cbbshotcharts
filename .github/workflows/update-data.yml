@@ -49,3 +49,13 @@ jobs:
       - name: Redeploy the app on Render
         if: env.RENDER_DEPLOY_HOOK != ''
         run: curl -fsS -X POST "$RENDER_DEPLOY_HOOK"
+
+      - name: Build player games
+        env:
+          SEASONS: ${{ github.event.inputs.seasons }}
+        run: python scripts/build_player_games.py --seasons ${SEASONS:-$SEASON}
+
+      - name: Upload player games
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" data/player_games_*.parquet --clobber

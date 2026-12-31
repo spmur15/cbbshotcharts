@@ -14,6 +14,7 @@ Inputs that you maintain live in raw/:
   raw/net/NET_mensWomensSelectionSunday_22-26.csv   final NET for past seasons
   raw/net/Mens_NET27.xlsx, raw/net/Womens_NET27.xlsx  latest NET for the current season
   raw/location_overrides.csv                         fixes for home/away/neutral
+  raw/player_aliases.csv                             one name for players listed under two
 """
 
 import argparse
@@ -63,6 +64,7 @@ QUAD_CUTOFFS = {
 }
 
 LINEUP_COLS = {side: [f"{side}_{i}_clean_name" for i in range(1, 6)] for side in ("home", "away")}
+LINEUP_RAW = {side: [f"{side}_{i}" for i in range(1, 6)] for side in ("home", "away")}
 
 
 # ---------------------------------------------------------------- downloads
@@ -192,12 +194,96 @@ def build_games(gender, season, shots_raw, pbp_ids):
     return games.sort_values(["team", "game_date"]).reset_index(drop=True)
 
 
+# ---------------------------------------------------------------- player names
+# Every play starts with the player's name: "TJ Cope, 2pt layup ...", "Sam Simmons Jr., foulon"
+PLAY_NAME = r"^(.*?),?\s+(?:\S*pt |foul|rebound|substitution|turnover|assist|steal|block|freethrow|jumpball)"
+
+
+def play_name(desc):
+    """The player's name as written at the start of a play description."""
+    name = desc.str.extract(PLAY_NAME)[0].str.replace(r"\s+", " ", regex=True).str.strip(" ,")
+    return name.where(name.ne("") & ~name.str.upper().isin(["TEAM"]))
+
+
+def name_lookup(pbp_path):
+    """{(team, RAW.NAME): display name}. The source leaves the clean name blank for players
+    it has no NCAA id for, so those come from the play descriptions."""
+    p = pd.read_parquet(pbp_path, columns=["event_team", "player_1", "player_1_clean_name", "event_description"])
+    p = p[p["player_1"].notna() & p["player_1"].str.upper().ne("TEAM")]
+    key = ["event_team", "player_1"]
+    clean = p.dropna(subset=["player_1_clean_name"]).groupby(key)["player_1_clean_name"].first()
+    rest = p[p["player_1_clean_name"].isna()]
+    rest = rest.assign(name=play_name(rest["event_description"].fillna(""))).dropna(subset=["name"])
+
+    def usual(v):   # None if two teammates share the raw name (Marvin McGhee III and IV)
+        share = v.value_counts(normalize=True)
+        return share.index[0] if share.iloc[0] >= 0.8 else None
+
+    written = rest.groupby(key)["name"].agg(usual).dropna()
+    return {**written.to_dict(), **clean.to_dict()}
+
+
+def load_aliases(gender, season):
+    """{(team, name): name to use} for players the source lists under two names."""
+    a = pd.read_csv(RAW / "player_aliases.csv", dtype=str)
+    a = a[(a["season"] == str(season)) & (a["gender"] == gender)]
+    return dict(zip(zip(a["team"], a["name"]), a["use_name"]))
+
+
+def use_aliases(team, name, aliases):
+    """Swap in the preferred name wherever a (team, name) pair has one."""
+    teams = {t for t, _ in aliases}
+    name = name.astype(object)
+    rows = team.isin(teams) & name.notna()
+    name[rows] = [aliases.get(k, k[1]) for k in zip(team[rows], name[rows])]
+    return name
+
+
+def shooter_codes(raw):
+    """The ways the shot file can abbreviate a name: GAVIN.PLACIDE -> gaplacide, gavinplacide."""
+    parts = [w for w in re.split(r"[.\s]+", raw.lower()) if w]
+    if len(parts) < 2:
+        return {"".join(parts)}
+    return {parts[0][:2] + "".join(parts[1:]), "".join(parts),
+            "".join(w[:2] for w in parts[:-1]) + parts[-1]}
+
+
+def fill_shooters(j, names):
+    """Name the shooters the source left blank, from the matched play or the shooter code."""
+    blank = j["shooter_clean_name"].isna()
+    if not blank.any():
+        return j
+    teams = {}
+    for (team, raw), name in names.items():
+        for code in shooter_codes(raw):
+            teams.setdefault((team, code), set()).add((raw, name))
+    b = j[blank]
+    written = play_name(b["event_description"].fillna(""))
+    found, ids = [], []
+    for team, code, raw, clean, wrote, pid in zip(b["team_id"], b["shooter_id"].fillna("").str.lower(), b["player_1"],
+                                                  b["player_1_clean_name"], written, b["player_1_id"]):
+        options = teams.get((team, code), set())
+        if isinstance(raw, str) and code in shooter_codes(raw):       # the play confirms the code
+            found.append(clean if isinstance(clean, str) else wrote if isinstance(wrote, str) else names.get((team, raw)))
+            ids.append(pid)
+        else:                                                         # no play: only if one player fits
+            found.append(next(iter(options))[1] if len(options) == 1 else None)
+            ids.append(None)
+    j["shooter_clean_name"] = j["shooter_clean_name"].astype(object)
+    j["shooter_player_id"] = j["shooter_player_id"].astype(object)
+    j.loc[blank, "shooter_clean_name"] = found
+    j.loc[blank, "shooter_player_id"] = ids
+    return j
+
+
 # ---------------------------------------------------------------- shots
 def build_shots(gender, season, shots_raw, pbp_path):
     s = shots_raw[shots_raw["point_value"].isin([2, 3])].copy()
 
     cols = (["contest_id", "period", "clock", "event_description", "event_result",
-             "shot_value", "event_team"] + LINEUP_COLS["home"] + LINEUP_COLS["away"] + ["home", "away"])
+             "shot_value", "event_team", "player_1", "player_1_id", "player_1_clean_name"]
+            + LINEUP_COLS["home"] + LINEUP_COLS["away"] + LINEUP_RAW["home"] + LINEUP_RAW["away"]
+            + ["home", "away"])
     p = pd.read_parquet(pbp_path, columns=cols, filters=[("shot_value", "in", [2, 3])])
     desc = p["event_description"].fillna("")
     p = p[p["event_result"].isin(["made", "missed"]) & ~desc.str.contains("freethrow", case=False)].copy()
@@ -209,6 +295,15 @@ def build_shots(gender, season, shots_raw, pbp_path):
     p["point_value"] = p["shot_value"].astype(int)
     s["sec_left"] = s["sec_left"].round()
 
+    # Fill lineup spots that have only a raw name
+    names, aliases = name_lookup(pbp_path), load_aliases(gender, season)
+    for side in ("home", "away"):
+        for clean, raw in zip(LINEUP_COLS[side], LINEUP_RAW[side]):
+            gap = p[clean].isna() & p[raw].notna()
+            p[clean] = p[clean].astype(object)
+            p.loc[gap, clean] = [names.get(k) for k in zip(p.loc[gap, side], p.loc[gap, raw])]
+            p[clean] = use_aliases(p[side], p[clean], aliases)
+
     # Match each charted shot to its play: same game, period, clock, team, value, make/miss.
     # Ties (two shots in the same second) are paired in order.
     key = ["contest_id", "period", "sec_left", "made", "team_id", "point_value"]
@@ -217,6 +312,8 @@ def build_shots(gender, season, shots_raw, pbp_path):
         d["n"] = d.groupby(key).cumcount()
     p = p.drop(columns=["clock", "event_result", "shot_value", "event_team"])
     j = s.merge(p, on=key + ["n"], how="left", indicator=True)
+    j = fill_shooters(j, names)
+    j["shooter_clean_name"] = use_aliases(j["team_id"], j["shooter_clean_name"], aliases)
 
     d = j["event_description"].fillna("")
     play = d.str.extract(r",\s*([23]pt\s+\w+)\s*([^ ]*;)?", expand=True)
@@ -239,6 +336,7 @@ def build_shots(gender, season, shots_raw, pbp_path):
         "assister": d.str.extract(r"made - (.+?), assist", expand=False),
         "pbp_matched": j["_merge"] == "both",
     })
+    out["assister"] = use_aliases(out["team"], out["assister"], aliases)
     for col, tag in TAGS.items():
         out[col] = d.str.contains(tag, regex=False)
     out["assisted"] = out["assister"].notna()
@@ -309,11 +407,13 @@ def check(games, shots):
     match = shots["pbp_matched"].mean()
     print(f"  {n_games:,} games, {len(shots):,} shots, {match:.1%} matched to play-by-play, "
           f"{shots['team_lineup'].notna().mean():.1%} with lineups, "
+          f"{shots['shooter'].isna().sum():,} without a shooter, "
           f"{(games['location'] == 'Neutral').mean():.1%} of team-games neutral")
     assert n_games > 100, "too few games"
     assert match > 0.90, "play-by-play match rate dropped"
     assert shots["opponent"].notna().mean() > 0.97, "shots missing game info"
     assert shots["x"].notna().all(), "shots missing location"
+    assert shots["shooter"].isna().mean() < 0.02, "too many shots without a shooter"
 
 
 if __name__ == "__main__":
